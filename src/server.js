@@ -168,7 +168,9 @@ const main = () => {
     service.createEvent(organizer, { name: 'Sold-out Comedy Show (try the waitlist)', priceKobo: 500_000, seats: 0 });
     console.log('Created 3 sample events.');
   }
-  createApp({ service }).listen(port, () => console.log(`Listening on http://localhost:${port}`));
+  createApp({ service }).listen(port, '0.0.0.0', () => {
+    console.log(`Server running on port ${port}`);
+  });
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
