@@ -67,6 +67,17 @@ export const openDb = (path = ':memory:') => {
       joined_at INTEGER NOT NULL,
       UNIQUE (event_id, user_id)
     );
+    CREATE TABLE IF NOT EXISTS payments (
+      session_id TEXT PRIMARY KEY,
+      payment_intent TEXT,
+      booking_id TEXT REFERENCES bookings(id),
+      user_id TEXT NOT NULL REFERENCES users(id),
+      event_id TEXT NOT NULL REFERENCES events(id),
+      amount_kobo INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      refunded_at INTEGER,
+      refund_id TEXT
+    );
   `);
   // Upgrade databases created before accounts existed (adds the columns, keeps all data).
   const columns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);

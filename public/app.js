@@ -5,6 +5,7 @@ const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
 let token = sessionStorage.getItem('token') ?? '';
 let user = null;
+let paymentsEnabled = false;
 let toastTimer;
 
 // ---------- helpers ----------
@@ -37,6 +38,7 @@ const FRIENDLY = {
   USERNAME_TAKEN: 'That username is already taken. Try another one.',
   TOO_MANY_ATTEMPTS: 'Too many failed attempts. Please wait a few minutes and try again.',
   ALREADY_ON_WAITLIST: 'You are already on the waitlist.',
+  PAYMENT_REQUIRED: 'This event needs payment. Use the Pay & book button.',
   ALREADY_CANCELLED: 'That booking is already cancelled.',
   ALREADY_CHECKED_IN: 'This ticket was already used.',
   TICKET_EXPIRED: 'This ticket has expired. Ask the attendee to open it again.',
@@ -211,9 +213,20 @@ const eventCard = (ev, waitlistMap) => {
   const actions = [];
   if (user.role === 'attendee') {
     if (!soldOut) {
-      actions.push(qty, h('button', {
-        onclick: act(() => api('POST', `/events/${ev.id}/bookings`, { quantity: Number(qty.value) }), (b) => `Booked! You paid ${b.amount}.`),
-      }, 'Book'));
+      if (paymentsEnabled && ev.priceKobo > 0) {
+        // Paid event: send the attendee to Stripe Checkout; the booking is created when they come back paid.
+        actions.push(qty, h('button', {
+          onclick: act(async () => {
+            const { url } = await api('POST', `/events/${ev.id}/checkout`, { quantity: Number(qty.value) });
+            window.location.href = url;
+            return new Promise(() => {}); // stay put while the browser navigates
+          }),
+        }, 'Pay & book'));
+      } else {
+        actions.push(qty, h('button', {
+          onclick: act(() => api('POST', `/events/${ev.id}/bookings`, { quantity: Number(qty.value) }), (b) => `Booked! You paid ${b.amount}.`),
+        }, 'Book'));
+      }
     }
     if (spot) {
       actions.push(h('button', { class: 'secondary', onclick: act(() => api('DELETE', `/events/${ev.id}/waitlist`), 'You left the waitlist.') },
@@ -500,9 +513,33 @@ const mainView = async () => {
   return h('div', {}, parts);
 };
 
+// Stripe sends the customer back to /?payment=success&session_id=... : verify it on the server, then create the booking.
+const takePaymentReturn = () => {
+  const params = new URLSearchParams(window.location.search);
+  const status = params.get('payment');
+  if (!status) return;
+  if (status === 'success' && params.get('session_id')) sessionStorage.setItem('pendingSession', params.get('session_id'));
+  else if (status === 'cancelled') toast('Payment cancelled. You have not been charged.');
+  window.history.replaceState({}, '', window.location.pathname);
+};
+const confirmPendingPayment = async () => {
+  const sessionId = sessionStorage.getItem('pendingSession');
+  if (!sessionId || !user || user.role !== 'attendee') return;
+  sessionStorage.removeItem('pendingSession');
+  try {
+    const b = await api('POST', '/payments/confirm', { sessionId });
+    toast(b.alreadyConfirmed ? 'Your booking is confirmed.' : `Payment received. Booked! You paid ${b.amount}.`);
+  } catch (err) {
+    if (err.code === 'PAYMENT_NOT_COMPLETED') sessionStorage.setItem('pendingSession', sessionId);
+    toast(describe(err), true);
+  }
+};
+
 async function render() {
   try {
     if (token && !user) user = await api('GET', '/me');
+    paymentsEnabled = (await api('GET', '/config').catch(() => ({}))).paymentsEnabled === true;
+    await confirmPendingPayment();
     app.replaceChildren(user ? await mainView() : authView());
   } catch (err) {
     if (err.code === 'UNAUTHENTICATED') { clearSession(); app.replaceChildren(authView()); return; }
@@ -510,4 +547,5 @@ async function render() {
   }
 }
 
+takePaymentReturn();
 render();

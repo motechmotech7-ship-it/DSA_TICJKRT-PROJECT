@@ -8,7 +8,7 @@
     "test": "node --test",
     "demo": "node scripts/demo.js",
     "benchmark": "node scripts/benchmark-lookup.js",
-    "start": "node src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
     "check-health": "node scripts/check-health.js"
   }
 }

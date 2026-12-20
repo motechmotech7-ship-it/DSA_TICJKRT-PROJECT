@@ -3,9 +3,10 @@ import { readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DomainError, ErrorCodes } from './domain/errors.js';
+import { DomainError, ErrorCodes, fail } from './domain/errors.js';
 import { openDb } from './db.js';
 import { createService } from './service.js';
+import { createPaymentService, createStripeClient } from './payments.js';
 
 const STATUS = {
   [ErrorCodes.INVALID_ARGUMENT]: 400,
@@ -24,6 +25,9 @@ const STATUS = {
   [ErrorCodes.ALREADY_CHECKED_IN]: 409,
   [ErrorCodes.INVALID_TICKET]: 400,
   [ErrorCodes.TICKET_EXPIRED]: 410,
+  [ErrorCodes.PAYMENT_REQUIRED]: 402,
+  [ErrorCodes.PAYMENT_NOT_COMPLETED]: 402,
+  [ErrorCodes.PAYMENT_FAILED]: 402,
 };
 
 // Static frontend: every file directly inside /public is served, by exact name only (no path traversal possible).
@@ -75,7 +79,7 @@ const readJson = async (req) => {
 };
 
 // Routes: [method, regex, handler(ctx)]. `auth: false` means public.
-const routes = (svc) => [
+const routes = (svc, payments) => [
   ['GET', /^\/me$/, { run: ({ user }) => user }],
   ['POST', /^\/register$/, { auth: false, run: ({ body }) => svc.register(body), status: 201 }],
   ['POST', /^\/login$/, { auth: false, run: ({ body }) => svc.login(body) }],
@@ -86,19 +90,39 @@ const routes = (svc) => [
   ['GET', /^\/events\/([^/]+)$/, { auth: false, run: ({ m }) => svc.getEvent(m[1]) }],
   ['POST', /^\/events$/, { run: ({ user, body }) => svc.createEvent(user, body), status: 201 }],
   ['PUT', /^\/events\/([^/]+)$/, { run: ({ user, m, body }) => svc.updateEvent(user, m[1], body) }],
-  ['DELETE', /^\/events\/([^/]+)$/, { run: ({ user, m }) => svc.deleteEvent(user, m[1]) }],
+  ['DELETE', /^\/events\/([^/]+)$/, { run: async ({ user, m }) => {
+    const result = svc.deleteEvent(user, m[1]);
+    if (payments) await payments.settleRefunds();
+    return result;
+  } }],
   ['GET', /^\/scans$/, { run: ({ user, query }) => svc.listScans(user, Number(query.get('limit') ?? 50)) }],
-  ['POST', /^\/events\/([^/]+)\/bookings$/, { run: ({ user, m, body }) => svc.book(user, m[1], body.quantity ?? 1), status: 201 }],
+  ['POST', /^\/events\/([^/]+)\/bookings$/, { run: ({ user, m, body }) => {
+    payments?.assertDirectBookingAllowed(m[1]);
+    return svc.book(user, m[1], body.quantity ?? 1);
+  }, status: 201 }],
   ['POST', /^\/events\/([^/]+)\/waitlist$/, { run: ({ user, m }) => svc.joinWaitlist(user, m[1]), status: 201 }],
   ['DELETE', /^\/events\/([^/]+)\/waitlist$/, { run: ({ user, m }) => svc.leaveWaitlist(user, m[1]) }],
   ['GET', /^\/bookings\/([^/]+)$/, { run: ({ user, m }) => svc.getBooking(user, m[1]) }],
-  ['POST', /^\/bookings\/([^/]+)\/cancel$/, { run: ({ user, m }) => svc.cancel(user, m[1]) }],
+  ['POST', /^\/bookings\/([^/]+)\/cancel$/, { run: async ({ user, m }) => {
+    const result = svc.cancel(user, m[1]);
+    if (payments) await payments.settleRefunds();
+    return result;
+  } }],
+  ['GET', /^\/config$/, { auth: false, run: () => ({ paymentsEnabled: Boolean(payments) }) }],
+  ['POST', /^\/events\/([^/]+)\/checkout$/, { run: ({ user, m, body, origin }) => {
+    if (!payments) fail(ErrorCodes.INVALID_ARGUMENT, 'Online payments are not enabled on this server');
+    return payments.startCheckout(user, m[1], body.quantity ?? 1, origin);
+  } }],
+  ['POST', /^\/payments\/confirm$/, { run: ({ user, body }) => {
+    if (!payments) fail(ErrorCodes.INVALID_ARGUMENT, 'Online payments are not enabled on this server');
+    return payments.confirm(user, body.sessionId);
+  }, status: 201 }],
   ['GET', /^\/bookings\/([^/]+)\/ticket$/, { run: ({ user, m }) => svc.getTicket(user, m[1]) }],
   ['POST', /^\/checkin$/, { run: ({ user, body }) => svc.checkIn(user, body) }],
 ];
 
-export const createApp = ({ service }) => {
-  const table = routes(service);
+export const createApp = ({ service, payments = null }) => {
+  const table = routes(service, payments);
   return createServer(async (req, res) => {
     try {
       const { pathname, searchParams } = new URL(req.url, 'http://localhost');
@@ -117,7 +141,8 @@ export const createApp = ({ service }) => {
       const hit = matches.find(([method]) => method === req.method);
       if (!hit) return send(res, 405, { error: 'Method Not Allowed' }, { allow: matches.map(([m]) => m).join(', ') });
       const [, re, route] = hit;
-      const ctx = { m: pathname.match(re), query: searchParams, body: ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {} };
+      const proto = req.headers['x-forwarded-proto'] ?? 'http';
+      const ctx = { m: pathname.match(re), query: searchParams, origin: req.headers.host ? `${proto}://${req.headers.host}` : undefined, body: ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {} };
       if (route.auth !== false) {
         const header = req.headers.authorization ?? '';
         ctx.token = header.startsWith('Bearer ') ? header.slice(7) : '';
@@ -161,6 +186,19 @@ const main = () => {
     }
   }
   const service = createService({ db, secret, roleCodes });
+  // Card payments are switched on only when STRIPE_SECRET_KEY is set; otherwise booking works exactly as before.
+  let payments = null;
+  const stripeKey = process.env.STRIPE_SECRET_KEY;
+  if (stripeKey) {
+    payments = createPaymentService({
+      db, service, stripe: createStripeClient({ secretKey: stripeKey }),
+      publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL,
+    });
+    console.log(`Payments: Stripe Checkout enabled (${stripeKey.includes('_test_') ? 'TEST mode' : 'LIVE mode'}).`);
+    payments.settleRefunds().catch((err) => console.error('Refund retry failed:', err.message));
+  } else {
+    console.log('Payments: disabled (set STRIPE_SECRET_KEY to charge for paid events).');
+  }
   console.log('Access codes needed to register as organizer or staff:');
   for (const role of ['organizer', 'staff']) {
     console.log(`  ${role.padEnd(9)} ${generated[role] ?? `(set by ${role.toUpperCase()}_CODE)`}`);
@@ -181,7 +219,7 @@ const main = () => {
     service.createEvent(organizer, { name: 'Sold-out Comedy Show (try the waitlist)', priceKobo: 500_000, seats: 0 });
     console.log('Created 3 sample events.');
   }
-  createApp({ service }).listen(port, '0.0.0.0', () => {
+  createApp({ service, payments }).listen(port, '0.0.0.0', () => {
     console.log(`Server running on port ${port}`);
   });
 };
