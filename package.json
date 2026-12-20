@@ -1,0 +1,14 @@
+{
+  "name": "das-2026-capstone-project",
+  "version": "1.0.0",
+  "description": "Event Ticketing and Booking: inventory, FIFO waitlist, signed tickets (Node built-ins only)",
+  "type": "module",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "test": "node --test",
+    "demo": "node scripts/demo.js",
+    "benchmark": "node scripts/benchmark-lookup.js",
+    "start": "node src/server.js",
+    "check-health": "node scripts/check-health.js"
+  }
+}
