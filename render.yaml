@@ -12,9 +12,9 @@ services:
       - key: TICKET_SECRET
         generateValue: true
       - key: ORGANIZER_CODE
-        generateValue: true
+        value: oganizer12345678_9
       - key: STAFF_CODE
-        generateValue: true
+        value: staff12345678_
       - key: DB_PATH
         value: /var/data/tickets.db
     disk:
