@@ -147,7 +147,20 @@ const main = () => {
     return generated[role];
   };
   const roleCodes = { organizer: code('organizer', 'ORGANIZER_CODE'), staff: code('staff', 'STAFF_CODE') };
-  const service = createService({ db: openDb(process.env.DB_PATH ?? './data/tickets.db'), secret, roleCodes });
+  const configuredDbPath = process.env.DB_PATH ?? './data/tickets.db';
+  let db;
+  try {
+    db = openDb(configuredDbPath);
+  } catch (error) {
+    if (error?.code === 'EACCES' && configuredDbPath !== ':memory:' && configuredDbPath.startsWith('/')) {
+      const fallbackPath = '/tmp/tickets.db';
+      console.warn(`WARNING: DB_PATH=${configuredDbPath} is not writable; using temporary storage at ${fallbackPath}. Configure a Render disk for persistent data.`);
+      db = openDb(fallbackPath);
+    } else {
+      throw error;
+    }
+  }
+  const service = createService({ db, secret, roleCodes });
   console.log('Access codes needed to register as organizer or staff:');
   for (const role of ['organizer', 'staff']) {
     console.log(`  ${role.padEnd(9)} ${generated[role] ?? `(set by ${role.toUpperCase()}_CODE)`}`);

@@ -4,7 +4,16 @@ import { dirname } from 'node:path';
 
 // SQLite persistence (Node built-in). All I/O lives here, never in src/domain.
 export const openDb = (path = ':memory:') => {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  if (path !== ':memory:') {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+    } catch (error) {
+      if (error?.code === 'EACCES') {
+        error.message = `Cannot create the SQLite directory for DB_PATH=${path}. Make sure the directory is mounted and writable by the app.`;
+      }
+      throw error;
+    }
+  }
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA foreign_keys = ON;

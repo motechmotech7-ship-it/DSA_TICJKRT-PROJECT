@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: dsa-ticjkrt-project
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: TICKET_SECRET
+        generateValue: true
+      - key: ORGANIZER_CODE
+        generateValue: true
+      - key: STAFF_CODE
+        generateValue: true
+      - key: DB_PATH
+        value: /var/data/tickets.db
+    disk:
+      name: ticket-data
+      mountPath: /var/data
+      sizeGB: 1
