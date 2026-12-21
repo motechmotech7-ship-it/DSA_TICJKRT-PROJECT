@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DomainError, ErrorCodes, fail } from './domain/errors.js';
 import { openDb } from './db.js';
 import { createService } from './service.js';
-import { createPaymentService, createStripeClient } from './payments.js';
+import { createPaymentService, createPaystackClient } from './payments.js';
 
 const STATUS = {
   [ErrorCodes.INVALID_ARGUMENT]: 400,
@@ -111,11 +111,11 @@ const routes = (svc, payments) => [
   ['GET', /^\/config$/, { auth: false, run: () => ({ paymentsEnabled: Boolean(payments) }) }],
   ['POST', /^\/events\/([^/]+)\/checkout$/, { run: ({ user, m, body, origin }) => {
     if (!payments) fail(ErrorCodes.INVALID_ARGUMENT, 'Online payments are not enabled on this server');
-    return payments.startCheckout(user, m[1], body.quantity ?? 1, origin);
+    return payments.startCheckout(user, m[1], body.quantity ?? 1, body.email, origin);
   } }],
   ['POST', /^\/payments\/confirm$/, { run: ({ user, body }) => {
     if (!payments) fail(ErrorCodes.INVALID_ARGUMENT, 'Online payments are not enabled on this server');
-    return payments.confirm(user, body.sessionId);
+    return payments.confirm(user, body.reference);
   }, status: 201 }],
   ['GET', /^\/bookings\/([^/]+)\/ticket$/, { run: ({ user, m }) => svc.getTicket(user, m[1]) }],
   ['POST', /^\/checkin$/, { run: ({ user, body }) => svc.checkIn(user, body) }],
@@ -186,18 +186,18 @@ const main = () => {
     }
   }
   const service = createService({ db, secret, roleCodes });
-  // Card payments are switched on only when STRIPE_SECRET_KEY is set; otherwise booking works exactly as before.
+  // Online payments are enabled only when a Paystack secret key is set.
   let payments = null;
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  if (stripeKey) {
+  const paystackKey = process.env.PAYSTACK_SECRET_KEY;
+  if (paystackKey) {
     payments = createPaymentService({
-      db, service, stripe: createStripeClient({ secretKey: stripeKey }),
+      db, service, paystack: createPaystackClient({ secretKey: paystackKey }),
       publicUrl: process.env.PUBLIC_URL ?? process.env.RENDER_EXTERNAL_URL,
     });
-    console.log(`Payments: Stripe Checkout enabled (${stripeKey.includes('_test_') ? 'TEST mode' : 'LIVE mode'}).`);
+    console.log(`Payments: Paystack checkout enabled (${paystackKey.includes('_test_') ? 'TEST mode' : 'LIVE mode'}).`);
     payments.settleRefunds().catch((err) => console.error('Refund retry failed:', err.message));
   } else {
-    console.log('Payments: disabled (set STRIPE_SECRET_KEY to charge for paid events).');
+    console.log('Payments: disabled (set PAYSTACK_SECRET_KEY to charge for paid events).');
   }
   console.log('Access codes needed to register as organizer or staff:');
   for (const role of ['organizer', 'staff']) {

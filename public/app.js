@@ -208,16 +208,19 @@ const organizerControls = (ev) => {
 
 const eventCard = (ev, waitlistMap) => {
   const qty = h('input', { type: 'number', min: '1', value: '1', 'aria-label': 'Quantity' });
+  const paymentEmail = h('input', { type: 'email', autocomplete: 'email', placeholder: 'Email for receipt', 'aria-label': 'Email for payment' });
   const soldOut = ev.seatsLeft === 0;
   const spot = waitlistMap.get(ev.id);
   const actions = [];
   if (user.role === 'attendee') {
     if (!soldOut) {
       if (paymentsEnabled && ev.priceKobo > 0) {
-        // Paid event: send the attendee to Stripe Checkout; the booking is created when they come back paid.
-        actions.push(qty, h('button', {
+        actions.push(qty, paymentEmail, h('button', {
           onclick: act(async () => {
-            const { url } = await api('POST', `/events/${ev.id}/checkout`, { quantity: Number(qty.value) });
+            const { url } = await api('POST', `/events/${ev.id}/checkout`, {
+              quantity: Number(qty.value),
+              email: paymentEmail.value,
+            });
             window.location.href = url;
             return new Promise(() => {}); // stay put while the browser navigates
           }),
@@ -513,24 +516,24 @@ const mainView = async () => {
   return h('div', {}, parts);
 };
 
-// Stripe sends the customer back to /?payment=success&session_id=... : verify it on the server, then create the booking.
+// Paystack returns a transaction reference; the server verifies it before creating the booking.
 const takePaymentReturn = () => {
   const params = new URLSearchParams(window.location.search);
   const status = params.get('payment');
   if (!status) return;
-  if (status === 'success' && params.get('session_id')) sessionStorage.setItem('pendingSession', params.get('session_id'));
+  if (status === 'success' && params.get('reference')) sessionStorage.setItem('pendingPaystackReference', params.get('reference'));
   else if (status === 'cancelled') toast('Payment cancelled. You have not been charged.');
   window.history.replaceState({}, '', window.location.pathname);
 };
 const confirmPendingPayment = async () => {
-  const sessionId = sessionStorage.getItem('pendingSession');
-  if (!sessionId || !user || user.role !== 'attendee') return;
-  sessionStorage.removeItem('pendingSession');
+  const reference = sessionStorage.getItem('pendingPaystackReference');
+  if (!reference || !user || user.role !== 'attendee') return;
+  sessionStorage.removeItem('pendingPaystackReference');
   try {
-    const b = await api('POST', '/payments/confirm', { sessionId });
+    const b = await api('POST', '/payments/confirm', { reference });
     toast(b.alreadyConfirmed ? 'Your booking is confirmed.' : `Payment received. Booked! You paid ${b.amount}.`);
   } catch (err) {
-    if (err.code === 'PAYMENT_NOT_COMPLETED') sessionStorage.setItem('pendingSession', sessionId);
+    if (err.code === 'PAYMENT_NOT_COMPLETED') sessionStorage.setItem('pendingPaystackReference', reference);
     toast(describe(err), true);
   }
 };
